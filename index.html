@@ -185,6 +185,7 @@ body.is-dragging{user-select:none;-webkit-user-select:none}
 .fixrow:first-of-type{border-top:0;padding-top:0}
 .fixrow p{margin:0}
 .fixrow .old{text-decoration:line-through;color:var(--muted)}
+.exnote{margin:4px 0 0;font-size:13px;color:var(--muted);border-left:3px solid var(--accent);padding-left:8px}
 .section-h{font-family:var(--display);font-weight:700;font-size:22px;margin:8px 0 0}
 </style>
 </head>
@@ -296,7 +297,7 @@ function loadAll(){
   S.program=S.programs.find(x=>x.id===S.prefs.activeProgram)||S.programs[0]||null;
 }
 function writeKey(k,v){try{localStorage.setItem(k,JSON.stringify(v))}catch(e){setStatus("Your phone refused to save. Free up some storage, then make a backup.")}}
-function save(){writeKey(LKEY,[...S.sessions.values()])}
+function save(){const a=active();if(a)a.lastAt=Date.now();writeKey(LKEY,[...S.sessions.values()])}
 function saveRoutines(){writeKey(RKEY,S.routines)}
 function saveGroups(){writeKey(GKEY,S.groups)}
 function saveProgram(){writeKey(PLKEY,S.programs);S.prefs.activeProgram=S.program?S.program.id:null;writeKey(FKEY,S.prefs);try{localStorage.removeItem(PKEY)}catch(e){}}
@@ -320,6 +321,8 @@ const cleanEx=e=>{const o={name:String(e.name).slice(0,60),kind:["weight","bw","
     const dr=(Array.isArray(x.drops)?x.drops:[]).map(d=>({w:Math.max(0,num(d.w)),r:Math.max(0,Math.round(num(d.r)))})).filter(d=>d.r>0);if(dr.length)y.drops=dr;return y})};
   if(typeof e.ss==="string"&&e.ss)o.ss=e.ss.slice(0,24);
   if(Array.isArray(e.goal))o.goal=e.goal.slice(0,12).map(v=>Math.max(0,Math.round(num(v))));
+  if(Array.isArray(e.gmax))o.gmax=e.gmax.slice(0,12).map(v=>Math.max(0,Math.round(num(v))));
+  if(typeof e.note==="string")o.note=e.note.slice(0,160);
   if(typeof e.target==="string")o.target=e.target.slice(0,20);return o};
 function importBackup(file){
   const r=new FileReader();
@@ -333,7 +336,9 @@ function importBackup(file){
       list.forEach(s=>{
         if(!s||typeof s.id!=="string"||!Array.isArray(s.exercises)||typeof s.date!=="string")return;
         S.sessions.set(s.id,{id:s.id,type:"session",date:s.date,startedAt:+s.startedAt||Date.now(),finishedAt:s.finishedAt?+s.finishedAt:null,
-          exercises:normalizeSS(s.exercises.filter(e=>e&&e.name).map(cleanEx))});n++;
+          exercises:normalizeSS(s.exercises.filter(e=>e&&e.name).map(cleanEx))});
+        const v=S.sessions.get(s.id);if(typeof s.routine==="string"&&s.routine)v.routine=s.routine.slice(0,60);
+        if(s.prog&&typeof s.prog.pid==="string"&&isFinite(+s.prog.idx))v.prog={pid:s.prog.pid.slice(0,60),idx:Math.max(0,Math.round(+s.prog.idx))};n++;
       });
       if(Array.isArray(data.routines))data.routines.forEach(rt=>{
         if(!rt||!rt.id||!rt.name||!Array.isArray(rt.exercises))return;
@@ -369,7 +374,7 @@ function applyProgram(data){
   (Array.isArray(data.phases)?data.phases:[]).forEach((ph,pi)=>(Array.isArray(ph&&ph.workouts)?ph.workouts:[]).forEach(w=>{
     if(!w||!w.name||!Array.isArray(w.exercises))return;
     const exs=w.exercises.filter(e=>e&&e.name&&Array.isArray(e.sets)&&e.sets.length).map(e=>{
-      const o={name:String(e.name).slice(0,60),sets:e.sets.slice(0,12).map(x=>typeof x==="number"?{r:Math.max(0,Math.round(x))}:{r:Math.max(0,Math.round(num(x&&x.r))),t:Math.max(0,Math.round(num(x&&x.t)))})};
+      const o={name:String(e.name).slice(0,60),sets:e.sets.slice(0,12).map(parseSet)};if(typeof e.note==="string"&&e.note.trim())o.note=e.note.trim().slice(0,160);
       if(["weight","bw","time"].includes(e.kind))o.kind=e.kind;if(e.sides)o.sides=true;if(typeof e.ss==="string"&&e.ss)o.ss=e.ss.slice(0,24);return o});
     if(exs.length)ws.push({phase:pi+1,phaseName:String((ph&&ph.name)||"Phase "+(pi+1)).slice(0,40),name:String(w.name).slice(0,40),exercises:exs});
   }));
@@ -379,6 +384,11 @@ function applyProgram(data){
   if(data.groups&&typeof data.groups==="object")Object.entries(data.groups).forEach(([k,v])=>{k=String(k).toLowerCase();if((GROUPS.includes(v)||v==="Other")&&!S.groups[k])S.groups[k]=v});
   saveProgram();saveGroups();S.progOpen=false;toast("Loaded "+S.program.name+" · "+ws.length+" workouts");location.hash="#log";render();
 }
+function parseSet(x){
+  if(typeof x==="number")return{r:Math.max(0,Math.round(x))};
+  if(typeof x==="string"){const m=x.match(/^\s*(\d+)\s*(?:[-–]\s*(\d+))?\s*$/);if(!m)return{r:0};const o={r:+m[1]};if(m[2]&&+m[2]>+m[1])o.max=+m[2];return o}
+  const o={r:Math.max(0,Math.round(num(x&&x.r))),t:Math.max(0,Math.round(num(x&&x.t)))};if(x&&+x.max>o.r)o.max=Math.round(+x.max);return o;
+}
 function progState(){
   const P=S.program;if(!P||!Array.isArray(P.workouts)||!P.workouts.length)return null;
   const done=new Map();let last=null;
@@ -386,7 +396,7 @@ function progState(){
   const next=last?last.prog.idx+1:0;
   return{P,done,next,complete:next>=P.workouts.length};
 }
-function targetText(sets){const rs=sets.map(x=>+x.t?fmtT(x.t):String(+x.r||0));return rs.every(r=>r===rs[0])?sets.length+" × "+rs[0]:rs.join("-")}
+function targetText(sets){const rs=sets.map(x=>+x.t?fmtT(x.t):String(+x.r||0)+(+x.max>+x.r?"–"+x.max:""));return rs.every(r=>r===rs[0])?sets.length+" × "+rs[0]:rs.join("-")}
 function workoutSummary(w){
   const L=blocks(w.exercises);const singles=L.filter(b=>b.len===1).map(b=>w.exercises[b.start].name),sups=L.filter(b=>b.len>1).length;
   return singles.slice(0,3).join(", ")+(singles.length>3?" +"+(singles.length-3):"")+(sups?(singles.length?" · ":"")+sups+" superset"+(sups===1?"":"s"):"");
@@ -407,6 +417,14 @@ function suggestWeight(name,kind,plan){
     return{w:0,mode:hit?"up":"same",text:hit?"Bodyweight · aim for 1 more rep than last time":"Bodyweight · match "+desc+", then add a rep"};
   }
   if(!topW)return null;
+  const tmax=+plan[0].max||0;
+  if(tmax>tr&&kind!=="bw"){
+    const mn=Math.min(...top.map(x=>+x.r||0));
+    if(!(lr>tmax||(lr<tr&&mn<tr-1))){
+      if(top.length>=Math.min(plan.length,sets.length)&&mn>=tmax)return{w:topW+st,mode:"up",text:"+"+fmtW(st)+" kg · you hit the top of "+tr+"–"+tmax+" last time ("+desc+")"};
+      return{w:topW,mode:"same",text:"Same weight · beat "+desc+": add a rep to each set, up to "+tmax};
+    }
+  }
   if(lr===tr){
     const hit=top.length>=Math.min(plan.length,sets.length)&&top.every(x=>+x.r>=tr);
     if(hit)return{w:topW+st,mode:"up",text:"+"+fmtW(st)+" kg · you hit "+desc+" last time"};
@@ -421,7 +439,8 @@ function planExercise(e){
   const ls=last&&kindOfEx(last.e)===kind?last.e.sets.filter(x=>valid(last.e,x)):[];
   const sug=suggestWeight(e.name,kind,e.sets);
   const sets=e.sets.map((p,j)=>{const src=ls[j]||ls[ls.length-1];return{w:sug?sug.w:(src?+src.w||0:0),r:+p.r||0,t:+p.t||(kind==="time"?60:0),d:false}});
-  const o={name:e.name,kind,sides:!!e.sides,sets,target:targetText(e.sets),goal:e.sets.map(p=>+p.r||0)};if(e.ss)o.ss=e.ss;if(sug)o.sug=sug;return o;
+  const o={name:e.name,kind,sides:!!e.sides,sets,target:targetText(e.sets),goal:e.sets.map(p=>+p.r||0)};if(e.ss)o.ss=e.ss;
+  if(e.sets.some(p=>+p.max>+p.r))o.gmax=e.sets.map(p=>+p.max||+p.r||0);if(e.note)o.note=e.note;if(sug)o.sug=sug;return o;
 }
 function finisherExercises(){return[{name:"Plank",kind:"time",sides:false,sets:[1,2,3].map(()=>({w:0,r:0,t:60,d:false}))},{name:"Side plank",kind:"time",sides:true,sets:[1,2,3,4].map(()=>({w:0,r:0,t:60,d:false}))}]}
 function startProgramWorkout(k){
@@ -666,6 +685,8 @@ function renderLog(){
     finishBlock=`<div class="card confirm"><span>${und} set${und===1?" isn't":"s aren't"} ticked. Save only the sets you ticked, or all of them?</span>
       <button class="btn primary small" data-act="finish-ticked">Save ticked sets</button><button class="btn small" data-act="finish-all">Save all sets</button><button class="btn small ghost" data-act="cancel">Back</button></div>`;
   }else finishBlock=`<button class="btn primary block" data-act="finish" style="min-height:52px;font-size:16px">Finish &amp; save workout</button>`;
+  const idle=Date.now()-(+a.lastAt||a.startedAt);
+  if(idle>3*36e5)finishBlock=`<p class="card sub" style="margin:0">You last changed this workout ${esc(fmtDate(isoOf(new Date(+a.lastAt||a.startedAt)),{weekday:"short"}))} at ${esc(fmtTime(+a.lastAt||a.startedAt))}. If you're done, tap Finish: the workout ends at that time, so your workout length stays right.</p>`+finishBlock;
   return `<section class="stack">
     <div class="spread" style="align-items:flex-end">
       <div><h2>Today's workout</h2><p class="sub">Started ${esc(fmtTime(a.startedAt))} · <span id="sessprog">${doneN}/${totN} sets done</span> · <span id="sessvol">${esc(fmtVol(sessVol(a)))}</span></p></div>
@@ -747,6 +768,7 @@ function exCard(a,e,i,lab){
       ${k==="time"?`<label class="toggle"><input type="checkbox" class="sides" data-ex="${i}" id="sides-${i}"${e.sides?" checked":""}>Left / right sides</label>`:""}
     </div>
     <p class="last">${e.target?`<b class="tgt">Target ${esc(e.target)}</b> · `:""}${last?`Last time (${esc(fmtDate(last.s.date,{day:"numeric",month:"short"}))}): <b>${esc(setsText(last.e))}</b>`:"First time logging this exercise"}</p>
+    ${e.note?`<p class="exnote">${esc(e.note)}</p>`:""}
     ${e.sug?`<p class="sug"><b class="${e.sug.mode==="up"?"":e.sug.mode==="est"?"est":"same"}">${e.sug.mode==="up"?"↑ ":""}${e.sug.w?fmtW(e.sug.w)+" kg":"BW"}</b><span>${esc(e.sug.text)}</span></p>`:""}
     <div class="sets">
       <span class="h">✓</span><span class="h">${h2}</span><span class="h">${h3}</span><span></span>
@@ -977,7 +999,8 @@ function finishWith(mode){
   S.menu=null;S.renaming=null;S.setMenu=null;
   if(!a.exercises.length){toast("Log at least one set before finishing");S.confirm=null;return render()}
   stopTimer(true);
-  a.finishedAt=Math.max(Date.now(),a.startedAt+60000);save();S.confirm=null;S.naming=null;
+  const now=Date.now(),la=+a.lastAt||now;
+  a.finishedAt=Math.max(now-la>3*36e5?la+5*6e4:now,a.startedAt+60000);delete a.lastAt;save();S.confirm=null;S.naming=null;
   const v=sessVol(a);toast("Workout saved"+(v?" · "+fmtVol(v):""));location.hash="#history";render();
 }
 function refreshCounts(a){
