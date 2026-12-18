@@ -252,6 +252,7 @@ function normalizeSS(exs){
 function exList(exs){const L=exLabels(exs);return exs.map((e,k)=>`<li><b class="hn">${L[k]}</b>${esc(e.name)} <span>${esc(setsText(e))}</span></li>`).join("")}
 const sessVol=s=>s.exercises.reduce((a,e)=>a+vol(e),0);
 const fmtVol=v=>v>=10000?(Math.round(v/100)/10)+" t":Math.round(v).toLocaleString()+" kg";
+const loadedOf=e=>kindOfEx(e)==="time"&&(!!e.loaded||e.sets.some(s=>+s.w>0));
 const sideOf=(e,j)=>e.sides?(j%2?"R":"L"):"";
 function autoGroup(name){const n=name.toLowerCase();
   if(/plank|crunch|\babs?\b|core|sit-?up|leg raise|russian twist|hollow|dead bug|ab wheel|rollout|pallof|l-sit/.test(n))return"Core";
@@ -268,7 +269,7 @@ function autoKind(name){const n=name.toLowerCase();
   return"weight"}
 function setLabel(e,s,j){
   const k=kindOfEx(e);
-  if(k==="time")return (e.sides?sideOf(e,j)+" ":"")+fmtT(s.t);
+  if(k==="time")return (e.sides?sideOf(e,j)+" ":"")+(+s.w>0?fmtW(s.w)+" kg · ":"")+fmtT(s.t);
   const one=(w,r)=>(k==="bw"?(+w>0?"BW+"+fmtW(w):"BW"):fmtW(w))+"×"+r;
   return one(s.w,s.r)+dropsOf(s).map(d=>" ↘ "+one(d.w,d.r)).join("");
 }
@@ -277,9 +278,10 @@ function setsText(e){
   const items=e.sets.map((s,j)=>({s,j})).filter(x=>valid(e,x.s));
   if(!items.length)return"";
   if(k==="time"){
-    const ts=items.map(x=>+x.s.t);const same=ts.every(t=>t===ts[0]);
-    if(same&&!e.sides&&items.length>1)return items.length+" × "+fmtT(ts[0]);
-    if(same&&e.sides&&items.length>1&&items.length%2===0)return (items.length/2)+" × "+fmtT(ts[0])+" each side";
+    const ts=items.map(x=>+x.s.t),ws=items.map(x=>+x.s.w||0);const same=ts.every(t=>t===ts[0])&&ws.every(w=>w===ws[0]);
+    const at=ws[0]>0?" at "+fmtW(ws[0])+" kg":"";
+    if(same&&!e.sides&&items.length>1)return items.length+" × "+fmtT(ts[0])+at;
+    if(same&&e.sides&&items.length>1&&items.length%2===0)return (items.length/2)+" × "+fmtT(ts[0])+" each side"+at;
   }
   return items.map(x=>setLabel(e,x.s,x.j)).join(" · ");
 }
@@ -316,7 +318,7 @@ async function exportBackup(){
   try{localStorage.setItem(BKEY,String(Date.now()))}catch(e){}
   toast("Backup saved");render();
 }
-const cleanEx=e=>{const o={name:String(e.name).slice(0,60),kind:["weight","bw","time"].includes(e.kind)?e.kind:"weight",sides:!!e.sides,
+const cleanEx=e=>{const o={name:String(e.name).slice(0,60),kind:["weight","bw","time"].includes(e.kind)?e.kind:"weight",sides:!!e.sides,loaded:!!e.loaded,
   sets:(Array.isArray(e.sets)?e.sets:[]).map(x=>{const y={w:Math.max(0,num(x.w)),r:Math.max(0,Math.round(num(x.r))),t:Math.max(0,Math.round(num(x.t))),d:x.d!==false};
     const dr=(Array.isArray(x.drops)?x.drops:[]).map(d=>({w:Math.max(0,num(d.w)),r:Math.max(0,Math.round(num(d.r)))})).filter(d=>d.r>0);if(dr.length)y.drops=dr;return y})};
   if(typeof e.ss==="string"&&e.ss)o.ss=e.ss.slice(0,24);
@@ -442,7 +444,11 @@ function planExercise(e){
   const o={name:e.name,kind,sides:!!e.sides,sets,target:targetText(e.sets),goal:e.sets.map(p=>+p.r||0)};if(e.ss)o.ss=e.ss;
   if(e.sets.some(p=>+p.max>+p.r))o.gmax=e.sets.map(p=>+p.max||+p.r||0);if(e.note)o.note=e.note;if(sug)o.sug=sug;return o;
 }
-function finisherExercises(){return[{name:"Plank",kind:"time",sides:false,sets:[1,2,3].map(()=>({w:0,r:0,t:60,d:false}))},{name:"Side plank",kind:"time",sides:true,sets:[1,2,3,4].map(()=>({w:0,r:0,t:60,d:false}))}]}
+function finisherExercises(){
+  const def=finisherDefaults();
+  return def.map(f=>{const l=lastFor(f.name);return l&&kindOfEx(l.e)==="time"?newExercise(f.name,"time",f.sides):f});
+}
+function finisherDefaults(){return[{name:"Plank",kind:"time",sides:false,sets:[1,2,3].map(()=>({w:0,r:0,t:60,d:false}))},{name:"Side plank",kind:"time",sides:true,sets:[1,2,3,4].map(()=>({w:0,r:0,t:60,d:false}))}]}
 function startProgramWorkout(k){
   const st=progState();if(!st)return;const w=st.P.workouts[k];if(!w)return;
   const exs=w.exercises.map(planExercise);
@@ -588,7 +594,10 @@ function newExercise(name,kind,sides,sets,ss){
   if(sides===undefined)sides=last?!!last.e.sides:(kind==="time"&&/side/i.test(name));
   let base=last&&kindOfEx(last.e)===kind?last.e.sets.filter(s=>valid(last.e,s)):(sets||null);
   if(!base||!base.length)base=kind==="time"?(sides?[{t:60},{t:60}]:[{t:60}]):kind==="bw"?[{w:0,r:8}]:[{w:20,r:10}];
-  const o={name,kind,sides:!!sides,sets:base.map(s=>({w:+s.w||0,r:+s.r||0,t:+s.t||0,d:false}))};if(ss)o.ss=ss;return o;
+  const o={name,kind,sides:!!sides,sets:base.map(s=>({w:+s.w||0,r:+s.r||0,t:+s.t||0,d:false}))};if(ss)o.ss=ss;
+  if(kind==="time"&&((last&&kindOfEx(last.e)==="time"&&loadedOf(last.e))||o.sets.some(s=>s.w>0)))o.loaded=true;
+  if(kind==="time"&&!o.loaded)o.sets.forEach(s=>s.w=0);
+  return o;
 }
 function weekStart(iso){const d=dateOf(iso);d.setDate(d.getDate()-((d.getDay()+6)%7));return isoOf(d)}
 
@@ -726,21 +735,26 @@ function stepper(f,i,j,kk,val,step,label,ph,mode){
 function exCard(a,e,i,lab){
   const k=kindOfEx(e),n=a.exercises.length;
   const last=lastFor(e.name,a.id);
-  const h2=k==="time"?"time":k==="bw"?"+kg":"kg",h3=k==="time"?"timer":"reps";
+  const ld=loadedOf(e);
+  const h2=k==="time"?(ld?"kg":"time"):k==="bw"?"+kg":"kg",h3=k==="time"?(ld?"time":"timer"):"reps";
   const wv=w=>k==="bw"&&!(+w)?"":fmtW(w);
   const rows=e.sets.map((s,j)=>{
     const side=sideOf(e,j),pend=s.d?"":" pending",open=S.setMenu===i+"-"+j;
     const chk=`<button class="chk${s.d?" on":""}" data-act="toggle-done" data-ex="${i}" data-set="${j}" aria-pressed="${s.d?"true":"false"}" aria-label="Mark set ${j+1} done">${s.d?"✓":(side||j+1)}</button>`;
     const more=`<button class="x" data-act="set-menu" data-ex="${i}" data-set="${j}" aria-expanded="${open}" aria-label="Options for set ${j+1}">⋯</button>`;
     let mid;
-    if(k==="time"){
+    let sub="";
+    if(k==="time"&&ld){
+      mid=stepper("w",i,j,null,fmtW(s.w),2.5,"weight for set "+(j+1),"0","decimal")+stepper("t",i,j,null,fmtT(s.t),15,"time for set "+(j+1),"","numeric");
+      sub=`<div class="setrow sub${pend}"><span></span><button class="timer" style="grid-column:2 / span 2" id="tm-${i}-${j}" data-act="timer" data-ex="${i}" data-set="${j}">${esc(timerText(i,j))}</button><span></span></div>`;
+    }else if(k==="time"){
       mid=stepper("t",i,j,null,fmtT(s.t),15,"time for set "+(j+1),"","numeric")+
         `<button class="timer${timerClass(i,j)}" id="tm-${i}-${j}" data-act="timer" data-ex="${i}" data-set="${j}">${esc(timerText(i,j))}</button>`;
     }else{
       mid=stepper("w",i,j,null,wv(s.w),2.5,(k==="bw"?"added weight":"weight")+" for set "+(j+1),k==="bw"?"BW":"0","decimal")+
         stepper("r",i,j,null,s.r,1,"reps for set "+(j+1),"","numeric");
     }
-    let html=`<div class="setrow${pend}">${chk}${mid}${more}</div>`;
+    let html=`<div class="setrow${pend}">${chk}${mid}${more}</div>`+sub;
     if(k!=="time")(s.drops||[]).forEach((d,kk)=>{
       html+=`<div class="setrow drop${pend}"><span class="dl" aria-hidden="true">↘</span>${stepper("dw",i,j,kk,wv(d.w),2.5,"drop weight",k==="bw"?"BW":"0","decimal")}${stepper("dr",i,j,kk,d.r,1,"drop reps","","numeric")}<button class="x" data-act="del-drop" data-ex="${i}" data-set="${j}" data-drop="${kk}" aria-label="Remove this drop">×</button></div>`;
     });
@@ -765,7 +779,7 @@ function exCard(a,e,i,lab){
     ${head}${menu}
     <div class="ex-meta">
       <select class="kind" data-ex="${i}" id="kind-${i}" aria-label="Exercise type"><option value="weight"${k==="weight"?" selected":""}>Weights (kg)</option><option value="bw"${k==="bw"?" selected":""}>Bodyweight</option><option value="time"${k==="time"?" selected":""}>Timed hold</option></select>
-      ${k==="time"?`<label class="toggle"><input type="checkbox" class="sides" data-ex="${i}" id="sides-${i}"${e.sides?" checked":""}>Left / right sides</label>`:""}
+      ${k==="time"?`<label class="toggle"><input type="checkbox" class="sides" data-ex="${i}" id="sides-${i}"${e.sides?" checked":""}>Left / right sides</label><label class="toggle"><input type="checkbox" class="loaded" data-ex="${i}" id="loaded-${i}"${ld?" checked":""}>With weight</label>`:""}
     </div>
     <p class="last">${e.target?`<b class="tgt">Target ${esc(e.target)}</b> · `:""}${last?`Last time (${esc(fmtDate(last.s.date,{day:"numeric",month:"short"}))}): <b>${esc(setsText(last.e))}</b>`:"First time logging this exercise"}</p>
     ${e.note?`<p class="exnote">${esc(e.note)}</p>`:""}
@@ -965,7 +979,7 @@ function addFinisher(){
   finisherExercises().forEach(f=>{if(!has(f.name))a.exercises.push(f)});
   save();render();toast("Plank finisher added");
 }
-function templateFrom(exs){return normalizeSS(exs.map(e=>{const o={name:e.name,kind:kindOfEx(e),sides:!!e.sides,sets:e.sets.filter(s=>valid(e,s)).map(s=>({w:+s.w||0,r:+s.r||0,t:+s.t||0}))};if(e.ss)o.ss=e.ss;return o}).filter(e=>e.sets.length))}
+function templateFrom(exs){return normalizeSS(exs.map(e=>{const o={name:e.name,kind:kindOfEx(e),sides:!!e.sides,loaded:loadedOf(e),sets:e.sets.filter(s=>valid(e,s)).map(s=>({w:+s.w||0,r:+s.r||0,t:+s.t||0}))};if(e.ss)o.ss=e.ss;return o}).filter(e=>e.sets.length))}
 function saveRoutine(name,exs){
   name=(name||"").trim().slice(0,40);if(!name)return toast("Give the routine a name");
   const tpl=templateFrom(exs);if(!tpl.length)return toast("Add at least one exercise with a set first");
@@ -1111,6 +1125,9 @@ view.addEventListener("change",ev=>{
   if(t.id==="sess-date"){const a=active();if(a&&t.value){a.date=t.value;save()}}
   if(t.classList.contains("kind")){const a=active();const e=a&&a.exercises[+t.dataset.ex];if(!e)return;stopTimer(true);
     e.kind=t.value;if(e.kind==="time"){e.sets.forEach(s=>{if(!(+s.t>0))s.t=60})}else{e.sides=false;e.sets.forEach(s=>{if(!(+s.r>0))s.r=e.kind==="bw"?8:10})}
+    save();t.blur();needRender=false;render()}
+  if(t.classList.contains("loaded")){const a=active();const e=a&&a.exercises[+t.dataset.ex];if(!e)return;e.loaded=t.checked;
+    if(!e.loaded)e.sets.forEach(s=>s.w=0);else if(!e.sets.some(s=>+s.w>0))e.sets.forEach(s=>s.w=10);
     save();t.blur();needRender=false;render()}
   if(t.classList.contains("sides")){const a=active();const e=a&&a.exercises[+t.dataset.ex];if(!e)return;e.sides=t.checked;
     if(e.sides&&e.sets.length%2){const l=e.sets[e.sets.length-1];e.sets.push({w:0,r:0,t:+l.t||60,d:false})}
